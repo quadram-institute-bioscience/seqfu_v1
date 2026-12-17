@@ -85,7 +85,7 @@ $(BIN)/fu-sw: src/fu_sw.nim
 	nim c --threads:on $(NIMPARAM) --out:$@ $<
 
 $(BIN)/fu-homocomp: src/fu_homocomp.nim
-	nim c --threads:on $(NIMPARAM) --out:$@ $<
+	nim c --threads:on -d:noThreadPoolAsm $(NIMPARAM) --out:$@ $<
 
 $(BIN)/fu-multirelabel: src/fu_multirelabel.nim
 	nim c $(NIMPARAM) --out:$@ $<
