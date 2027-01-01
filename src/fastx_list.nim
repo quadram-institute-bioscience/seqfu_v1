@@ -31,16 +31,10 @@ proc getListFromFile(filename: string, opts: ListOptions): Table[string, int] =
     if name.len == 0:
       continue
 
-    # remove trailing spaces or tabs
-    var
-      stripLen = 0
-      pos = len(name) - 1
-    while name[pos] == ' ' or name[pos] == '\t':
-      stripLen += 1
-      pos -= 1
-
-    if stripLen > 0:
-      name = name[0 ..< len(name) - stripLen]
+    # Keep leading characters intact, but ignore list-file line endings and padding.
+    name = name.strip(leading = false, chars = {' ', '\t', '\r'})
+    if name.len == 0:
+      continue
 
     if not opts.withComments:
       name = ( name.split(' ')[0] ).split('\t')[0]
@@ -137,10 +131,20 @@ Options:
 
   verbose = args["--verbose"]
 
+  var minLength: int
+  try:
+    minLength = parseInt($args["--min-len"])
+  except ValueError:
+    stderr.writeLine("ERROR: --min-len must be a non-negative integer: ", args["--min-len"])
+    return 1
+  if minLength < 0:
+    stderr.writeLine("ERROR: --min-len must be a non-negative integer: ", args["--min-len"])
+    return 1
+
   let opts = ListOptions(
     withComments : args["--with-comments"],
     partialMatch : args["--partial-match"],
-    minLength    : parseInt($args["--min-len"])
+    minLength    : minLength
   )
 
   # ── Multi-output mode ──────────────────────────────────────────────────────

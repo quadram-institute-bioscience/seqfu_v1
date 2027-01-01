@@ -83,6 +83,39 @@ printf '>\nfilt.4\n' > "$TMP/bare_gt.txt"
 COUNT=$("$BIN" list "$TMP/bare_gt.txt" "$FASTA" 2>/dev/null | grep -c '^>')
 check_eq "bare '>': skipped, 1 valid entry matched" "$COUNT" 1
 
+# Whitespace-only entries (including prefixed names) must not crash or match all
+# records when --min-len 0 and --partial-match are used together.
+printf ' \t \n> \t\r\n@\r\nfilt.4  \t\r\n>filt.8\r\n' > "$TMP/whitespace_crlf.txt"
+"$BIN" list --min-len 0 --partial-match --strict "$TMP/whitespace_crlf.txt" "$FASTA" > "$TMP/whitespace_out.fa" 2> "$TMP/whitespace_err.txt"
+STATUS=$?
+COUNT=$(grep -c '^>' "$TMP/whitespace_out.fa")
+if [[ $STATUS -eq 0 && $COUNT -eq 2 ]] &&
+   grep -q '^>filt\.4' "$TMP/whitespace_out.fa" &&
+   grep -q '^>filt\.8' "$TMP/whitespace_out.fa"; then
+  pass "whitespace-only and CRLF list entries: ignored or matched correctly"
+else
+  fail "whitespace-only and CRLF list entries: status=$STATUS, matches=$COUNT ($(cat "$TMP/whitespace_err.txt"))"
+fi
+
+printf 'SEQ1_BamHI-EcoRI len=67 cov=120\r\n' > "$TMP/comments_crlf.txt"
+"$BIN" list --with-comments --strict "$TMP/comments_crlf.txt" "$COMMENTS_FA" > "$TMP/comments_out.fa" 2> "$TMP/comments_err.txt"
+STATUS=$?
+COUNT=$(grep -c '^>' "$TMP/comments_out.fa")
+if [[ $STATUS -eq 0 && $COUNT -eq 1 ]]; then
+  pass "CRLF list entry matches with --with-comments"
+else
+  fail "CRLF list entry with comments: status=$STATUS, matches=$COUNT ($(cat "$TMP/comments_err.txt"))"
+fi
+
+"$BIN" list --min-len 0 --partial-match --strict --outdir "$TMP/crlf_out" --lists "$TMP/whitespace_crlf.txt" "$FASTA" > "$TMP/multi_crlf_out.txt" 2> "$TMP/multi_crlf_err.txt"
+STATUS=$?
+COUNT=$(grep -c '^>' "$TMP/crlf_out/whitespace_crlf.fasta" 2>/dev/null)
+if [[ $STATUS -eq 0 && $COUNT -eq 2 ]]; then
+  pass "multi-output list ignores whitespace-only entries and CRLF"
+else
+  fail "multi-output whitespace/CRLF list: status=$STATUS, matches=$COUNT ($(cat "$TMP/multi_crlf_err.txt"))"
+fi
+
 # ── Test 8: Names absent from FASTA produce no output ────────────────────────
 printf 'does_not_exist\nalso_absent\n' > "$TMP/absent.txt"
 COUNT=$("$BIN" list "$TMP/absent.txt" "$FASTA" 2>/dev/null | grep -c '^>')
@@ -116,6 +149,29 @@ fi
 printf 'ab\nfilt.6\n' > "$TMP/mixed_len.txt"
 COUNT=$("$BIN" list --min-len 3 "$TMP/mixed_len.txt" "$FASTA" 2>/dev/null | grep -c '^>')
 check_eq "--min-len 3: entry shorter than 3 skipped, 1 matched" "$COUNT" 1
+
+# Reject invalid limits before opening the list or creating a multi-output directory.
+for INVALID in not-a-number -1 999999999999999999999999999999; do
+  "$BIN" list --min-len "$INVALID" "$TMP/no-list.txt" "$FASTA" > "$TMP/invalid_out.txt" 2> "$TMP/invalid_err.txt"
+  STATUS=$?
+  if [[ $STATUS -ne 0 && ! -s "$TMP/invalid_out.txt" ]] &&
+     grep -Fq 'ERROR: --min-len must be a non-negative integer' "$TMP/invalid_err.txt" &&
+     ! grep -q 'Traceback\|List file not found' "$TMP/invalid_err.txt"; then
+    pass "--min-len $INVALID: rejected before reading list"
+  else
+    fail "--min-len $INVALID: expected clean startup error (status=$STATUS, stderr=$(cat "$TMP/invalid_err.txt"))"
+  fi
+
+  "$BIN" list --min-len "$INVALID" --outdir "$TMP/invalid_outdir" --lists "$TMP/names.txt" "$FASTA" > "$TMP/invalid_out.txt" 2> "$TMP/invalid_err.txt"
+  STATUS=$?
+  if [[ $STATUS -ne 0 && ! -e "$TMP/invalid_outdir" && ! -s "$TMP/invalid_out.txt" ]] &&
+     grep -Fq 'ERROR: --min-len must be a non-negative integer' "$TMP/invalid_err.txt" &&
+     ! grep -q 'Traceback' "$TMP/invalid_err.txt"; then
+    pass "--min-len $INVALID: rejected before creating output directory"
+  else
+    fail "--min-len $INVALID: multi-output mode should fail before side effects (status=$STATUS, stderr=$(cat "$TMP/invalid_err.txt"))"
+  fi
+done
 
 # ── Test 14: FASTQ input – output is valid FASTQ ─────────────────────────────
 FIRST_FQ=$("$BIN" head -n 1 "$COMMENTS_FQ" 2>/dev/null | grep '^@' | head -1 | cut -c2- | awk '{print $1}')

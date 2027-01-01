@@ -47,22 +47,32 @@ proc `$`(s: metadataSettings): string =
 proc `$`(a: sample): string =
   return $(a.name) & " -> (" & $(a.file1) & ";" & $(a.file2) & "): " & $(a.count) & " in " & $(a.files)
 
-proc scanDirectory(dir: string, forTag = "_R1", revTag = "_R2", separator = "_", posList: seq[Value]): Table[string, sample] =
+proc scanDirectory(dir: string, forTag = "_R1", revTag = "_R2", separator = "_", posList: seq[int]): Table[string, sample] =
   #[process and categorize files within a specified directory based on custom tagging and naming conventions. 
     - dir (string): The directory to scan for files.
     - forTag (string, optional): A tag identifying forward reads in filenames. Defaults to "_R1".
     - revTag (string, optional): A tag identifying reverse reads in filenames. Defaults to "_R2".
     - separator (string, optional): The character used to separate elements in filenames. Defaults to "_".
-    - posList (sequence of Value): A sequence of positions used to construct sample names from filenames.
+    - posList (sequence of int): One-based positions used to construct sample names from filenames.
   ]#
   if dirExists(dir):
     let files = toSeq(walkDir(dir, relative=true))
     for f in files:
       if f.kind == pcFile:
+        let filename = f.path.toLowerAscii()
+        if not (filename.endsWith(".fastq") or filename.endsWith(".fastq.gz") or
+                filename.endsWith(".fq") or filename.endsWith(".fq.gz") or
+                filename.endsWith(".fasta") or filename.endsWith(".fasta.gz") or
+                filename.endsWith(".fa") or filename.endsWith(".fa.gz") or
+                filename.endsWith(".fna") or filename.endsWith(".fna.gz")):
+          continue
+        let parts = f.path.split(separator)
+        if posList.anyIt(it > parts.len):
+          stderr.writeLine("WARNING: Skipping file '", f.path, "': not enough filename fields for --pos")
+          continue
         var sampleName : string
-        for i in posList:
-          let pos = parseInt($i)
-          sampleName &= (f.path).split(separator)[pos - 1]
+        for pos in posList:
+          sampleName &= parts[pos - 1]
 
         if sampleName notin result:
           result[sampleName] = sample(path: dir, name: sampleName, count: 0, files: 0, file1: "", file2: "", flist : @[""])
@@ -307,9 +317,28 @@ proc fastx_metadata(argv: var seq[string]): int =
     }.toTable
 
 
+    # docopt treats only the first value after --pos as an option argument;
+    # expand the documented "--pos 1 3" form into repeated options.
+    var posArgv: seq[string] = @[]
+    var argIndex = 0
+    while argIndex < argv.len:
+      let arg = argv[argIndex]
+      posArgv.add(arg)
+      if arg == "--pos" and argIndex + 1 < argv.len:
+        inc argIndex
+        posArgv.add(argv[argIndex])
+      if arg == "--pos" or arg.startsWith("--pos="):
+        while argIndex + 1 < argv.len and
+              argv[argIndex + 1].len > 0 and
+              argv[argIndex + 1].allCharsInSet({'0'..'9'}):
+          inc argIndex
+          posArgv.add("--pos")
+          posArgv.add(argv[argIndex])
+      inc argIndex
+
     let args = docopt("""
 Usage: 
-  metadata [options] [<dir>...]
+  metadata [--pos INT]... [options] [<dir>...]
   metadata formats
 
 Prepare mapping files from directory containing FASTQ files
@@ -318,7 +347,7 @@ Options:
   -1, --for-tag STR      String found in filename of forward reads [default: _R1]
   -2, --rev-tag STR      String found in filename of forward reads [default: _R2]
   -s, --split STR        Separator used in filename to identify the sample ID [default: _]
-  --pos INT...           Which part of the filename is the Sample ID [default: 1]
+  --pos INT              Filename part(s) for Sample ID, e.g. --pos 1 3 [default: 1]
 
   -f, --format TYPE      Output format: dadaist, irida, manifest,... list to list [default: manifest]
   -p, --add-path         Add the reads absolute path as column 
@@ -344,7 +373,7 @@ Options:
   --debug                Debug output
   -h, --help             Show this help
 
-  """, version=version(), argv=argv)
+  """, version=version(), argv=posArgv)
 
     verbose = args["--verbose"]
     if bool(args["--debug"]):
@@ -364,7 +393,7 @@ Options:
       )
       outFmt: string
       forTag, revTag, splitString: string
-      posList: seq[Value]
+      posList: seq[int]
       threads: int
       projectID = 0
       metaDefault = $args["--meta-default"]
@@ -378,11 +407,23 @@ Options:
       forTag = $args["--for-tag"]
       revTag = $args["--rev-tag"]
       splitString = $args["--split"]
-      posList = @[args["--pos"]]
       threads = 0
     except Exception as e:
       stderr.writeLine("Error: unexpected parameter value. ", e.msg)
       quit(1)
+
+    let rawPositions = if args["--pos"].kind == vkList: @(args["--pos"])
+                       else: @[$args["--pos"]]
+    for rawPos in rawPositions:
+      try:
+        let pos = parseInt(rawPos)
+        if pos < 1:
+          stderr.writeLine("ERROR: --pos must contain positive integers: ", rawPos)
+          return 1
+        posList.add(pos)
+      except ValueError:
+        stderr.writeLine("ERROR: --pos must contain positive integers: ", rawPos)
+        return 1
     
     #setMaxPoolSize(threads)   
 
@@ -573,6 +614,3 @@ Options:
         printIrida(samples, projectID, appSettings)
       else:
         stderr.writeLine("ERROR:\nUnsupported output format: ", outFmt)
-    
-
-    
