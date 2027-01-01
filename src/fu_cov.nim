@@ -22,7 +22,7 @@ let
 
 
 # Chars in numbers (floating)
-let nums = @['0','1','2','3','4','5','6','7','8','9','0','.']
+let nums = @['0','1','2','3','4','5','6','7','8','9','.','e','E','-','+']
 # Coverage strings in assembly outputs (spades, unicycler, megahit, shovill, skesa)
 let prefixes = @["cov=", "multi=", "cov_", "depth="]
 
@@ -54,7 +54,7 @@ proc getNumberAfterPos(s: string, pos: int): float =
 proc getCovFromString(s: string): float =
   for i in 0 .. s.high:
     for prefix in prefixes:
-      if i + len(prefix) >= s.high:
+      if i + len(prefix) > s.high:
         break
       if s[i ..< i + len(prefix)] == prefix:
         return getNumberAfterPos(s, i + len(prefix))
@@ -124,10 +124,8 @@ proc main(args: var seq[string]): int =
 
 
     if len(@(args["<assembly-file>"])) == 0:
-      echo "Missing argument: input file (type -h for more info)"
-      #if not $args["help == true:
-      #  echo "Type --help for more info."
-      quit(0)
+      stderr.writeLine("Missing argument: input file (type -h for more info)")
+      return 1
 
   
     var
@@ -136,7 +134,7 @@ proc main(args: var seq[string]): int =
       ff = 0      # parsed files
     for filename in args["<assembly-file>"]:
       if not fileExists(filename):
-        echo "FATAL ERROR: File ", filename, " not found."
+        stderr.writeLine("FATAL ERROR: File ", filename, " not found.")
         quit(1)
 
       
@@ -203,7 +201,7 @@ proc main(args: var seq[string]): int =
   except:
     
     stderr.writeLine("Try fu-cov --help.\nError: wrong parameters: ", getCurrentExceptionMsg())
-    quit(0)
+    return 1
 
 
 when isMainModule:
