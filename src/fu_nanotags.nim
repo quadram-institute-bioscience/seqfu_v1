@@ -107,13 +107,12 @@ proc main(args: var seq[string]): int =
     if args["--verbose"]:
       stderr.writeLine("Query passed as string: ", $args["--query"])
 
-      let
-        q = FQRecord(name: $args["--query"], sequence: ($args["--query"]).toUpper() )
-      if isDNA(q.sequence):
-        querySeqs.add(q)
-      else:
-        stderr.writeLine("ERROR: The query (-q) can either be a FILE or a DNA Sequence: ", q.sequence, " is neither.")
-        quit(1)
+    let q = FQRecord(name: queryFile, sequence: queryFile.toUpper())
+    if q.sequence.len > 0 and isDNA(q.sequence):
+      querySeqs.add(q)
+    else:
+      stderr.writeLine("ERROR: The query (-q) can either be a FILE or a DNA Sequence: ", q.sequence, " is neither.")
+      return 1
   else:
     var
       tagCount = 0
@@ -122,13 +121,13 @@ proc main(args: var seq[string]): int =
       let
         rec = FQRecord(name: faRecord.name, sequence: (faRecord.sequence).toUpper() )
       querySeqs.add(rec)
-      autoScores.add( toInt( len(rec.sequence) * parseInt($args["--weight-match"]) / 2))
     
     if args["--verbose"]:
       stderr.writeLine(tagCount, " tags found in ", queryFile)
   
   # Check tags lenght
-  for index, querySeq in querySeqs:
+  for querySeq in querySeqs:
+    autoScores.add(toInt(len(querySeq.sequence) * parseInt($args["--weight-match"]) / 2))
     if len(querySeq.sequence) > cutLength:
       stderr.writeLine("WARNING: Tag <", querySeq.name, "> is longer than the '--cut ", cutLength, "' size: ", len(querySeq.sequence))
 
