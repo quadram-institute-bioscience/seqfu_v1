@@ -220,7 +220,7 @@ proc trimAndCut(record: FQRecord, opts: TrimOptions): tuple[record: FQRecord, tr
 # Filtering Functions
 ###########################
 
-proc passFilter(record: FQRecord, opts: FilterOptions): FilterResult =
+proc passFilter(record: FQRecord, opts: FilterOptions, qualOffset: int): FilterResult =
   ## Single-pass filtering with short-circuit evaluation
   ## Returns filter result indicating pass or specific failure reason
 
@@ -235,7 +235,7 @@ proc passFilter(record: FQRecord, opts: FilterOptions): FilterResult =
 
   for i in 0 ..< rlen:
     let base = record.sequence[i]
-    let qual = record.quality[i].ord - 33
+    let qual = record.quality[i].ord - qualOffset
 
     if qual < opts.qualifiedQual:
       lowQualBases += 1
@@ -293,7 +293,7 @@ proc processSingleRead(read: FQRecord, trimOpts: TrimOptions,
                                                           trimmed: bool] =
   ## Process a single read through trimming and filtering
   let (trimmedRead, wasTrimmed) = trimAndCut(read, trimOpts)
-  let filterResult = passFilter(trimmedRead, filterOpts)
+  let filterResult = passFilter(trimmedRead, filterOpts, trimOpts.qualOffset)
 
   return (record: trimmedRead,
           passed: filterResult == frPass,
@@ -436,6 +436,13 @@ type
     stats: ProcessingStats
     isPaired: bool
 
+proc requireQuality(record: FQRecord, filename: string, recordNum: int) =
+  ## Reject records without exactly one quality score per base before trimming.
+  if record.quality.len != record.sequence.len:
+    let source = if filename == "-": "stdin" else: filename
+    raise newException(ValueError, "Record " & $recordNum & " (" & record.name & ") in " & source &
+      " has missing or mismatched quality scores: trim requires FASTQ input")
+
 proc processBatch(batch: ptr WorkerBatch, trimOpts: TrimOptions, filterOpts: FilterOptions) =
   ## Process a batch of reads - worker function for threading
   batch.results1 = newSeq[FQRecord]()
@@ -563,11 +570,14 @@ proc processWithThreads(inputR1: string, inputR2: string, outputR1: File, output
     while fq1.readFastx(r1):
       pairCount += 1
       if not fq2.readFastx(r2):
-        stderr.writeLine("ERROR: R2 ended prematurely after ", pairCount - 1, " pairs")
-        quit(1)
+        raise newException(ValueError, "R2 ended prematurely after " & $(pairCount - 1) & " pairs")
 
-      currentBatch.reads1.add(r1.toFQRecord())
-      currentBatch.reads2.add(r2.toFQRecord())
+      let read1 = r1.toFQRecord()
+      let read2 = r2.toFQRecord()
+      requireQuality(read1, inputR1, pairCount)
+      requireQuality(read2, inputR2, pairCount)
+      currentBatch.reads1.add(read1)
+      currentBatch.reads2.add(read2)
 
       if currentBatch.reads1.len >= batchSize:
         batches.add(currentBatch)
@@ -580,10 +590,12 @@ proc processWithThreads(inputR1: string, inputR2: string, outputR1: File, output
       batches.add(currentBatch)
 
     if fq2.readFastx(r2):
-      stderr.writeLine("ERROR: R1 ended prematurely after ", pairCount, " pairs")
-      quit(1)
+      raise newException(ValueError, "R1 ended prematurely after " & $pairCount & " pairs")
   else:
+    var readCount = 0
     for read in readFQ(inputR1):
+      inc readCount
+      requireQuality(read, inputR1, readCount)
       currentBatch.reads1.add(read)
 
       if currentBatch.reads1.len >= batchSize:
@@ -624,11 +636,12 @@ proc processFiles(inputR1: string, inputR2: string, outputR1: File, outputR2: Fi
     while fq1.readFastx(r1):
       stats.totalPairs += 1
       if not fq2.readFastx(r2):
-        stderr.writeLine("ERROR: R2 ended prematurely after ", stats.totalPairs - 1, " pairs")
-        quit(1)
+        raise newException(ValueError, "R2 ended prematurely after " & $(stats.totalPairs - 1) & " pairs")
 
       let read1 = r1.toFQRecord()
       let read2 = r2.toFQRecord()
+      requireQuality(read1, inputR1, stats.totalPairs)
+      requireQuality(read2, inputR2, stats.totalPairs)
       let (pr1, pr2, passed, res1, res2, trim1, trim2) = processPairedReads(read1, read2, trimOpts, filterOpts)
 
       if passed:
@@ -649,13 +662,13 @@ proc processFiles(inputR1: string, inputR2: string, outputR1: File, outputR2: Fi
           updateStats(stats, res2, trim2)
 
     if fq2.readFastx(r2):
-      stderr.writeLine("ERROR: R1 ended prematurely after ", stats.totalPairs, " pairs")
-      quit(1)
+      raise newException(ValueError, "R1 ended prematurely after " & $stats.totalPairs & " pairs")
 
   else:
     # Single-end processing
     for read in readFQ(inputR1):
       stats.totalReads += 1
+      requireQuality(read, inputR1, stats.totalReads)
 
       let (trimmedRead, passed, filterRes, wasTrimmed) = processSingleRead(read, trimOpts, filterOpts)
 
@@ -676,23 +689,47 @@ proc processFiles(inputR1: string, inputR2: string, outputR1: File, outputR2: Fi
 # Helper Functions
 ###########################
 
-proc getInt(val: string, default: int): int =
-  ## Parse integer from docopt value, return default if nil
+proc getInt(val, optionName: string, default: int): int =
+  ## Parse an integer option and reject malformed values.
   if val == "nil":
     return default
   try:
     return parseInt(val)
-  except:
-    return default
+  except ValueError:
+    raise newException(ValueError, optionName & " must be an integer.")
 
-proc getFloat(val: string, default: float): float =
-  ## Parse float from docopt value, return default if nil
+proc getFloat(val, optionName: string, default: float): float =
+  ## Parse a numeric option and reject malformed and NaN values.
   if val == "nil":
     return default
   try:
-    return parseFloat(val)
-  except:
-    return default
+    result = parseFloat(val)
+  except ValueError:
+    raise newException(ValueError, optionName & " must be a number.")
+  if result != result:
+    raise newException(ValueError, optionName & " must be a finite number.")
+
+proc validateNumericOptions(trimOpts: TrimOptions, filterOpts: FilterOptions,
+                            threads, batchSize: int) =
+  if trimOpts.trimFrontBases < 0 or trimOpts.trimTailBases < 0:
+    raise newException(ValueError, "--trim-front and --trim-tail must be >= 0.")
+  if trimOpts.qualOffset notin [33, 64]:
+    raise newException(ValueError, "--offset must be either 33 or 64.")
+  if trimOpts.cutFrontWindow < 1 or trimOpts.cutTailWindow < 1 or trimOpts.cutRightWindow < 1:
+    raise newException(ValueError, "Sliding window sizes must be >= 1.")
+  if trimOpts.cutFrontQual < 0 or trimOpts.cutTailQual < 0 or trimOpts.cutRightQual < 0:
+    raise newException(ValueError, "Quality thresholds must be >= 0.")
+  if filterOpts.qualifiedQual < 0 or filterOpts.avgQualThreshold < 0 or filterOpts.nBaseLimit < 0:
+    raise newException(ValueError, "Filter thresholds must be >= 0.")
+  if filterOpts.unqualifiedPercent < 0.0 or filterOpts.unqualifiedPercent > 100.0:
+    raise newException(ValueError, "--unqualified-percent must be between 0 and 100.")
+  if filterOpts.minLength < 0 or filterOpts.maxLength < 0 or
+      (filterOpts.maxLength > 0 and filterOpts.minLength > filterOpts.maxLength):
+    raise newException(ValueError, "Invalid minimum/maximum length.")
+  if filterOpts.complexityThreshold < 0.0 or filterOpts.complexityThreshold > 1.0:
+    raise newException(ValueError, "--complexity-threshold must be between 0 and 1.")
+  if threads < 1 or batchSize < 1:
+    raise newException(ValueError, "--threads and --batch-size must be >= 1.")
 
 ###########################
 # Main Entry Point
@@ -721,10 +758,12 @@ Fixed Position Trimming:
 
 Sliding Window Trimming:
   -5 --cut-front           Enable 5' sliding window trimming
+  --no-cut-front           Disable 5' sliding window trimming
   --cut-front-window N     Window size for cut-front [default: 4]
   --cut-front-qual N       Quality threshold for cut-front [default: 20]
 
   -3 --cut-tail            Enable 3' sliding window trimming [default: enabled]
+  --no-cut-tail            Disable 3' sliding window trimming
   --cut-tail-window N      Window size for cut-tail [default: 4]
   --cut-tail-qual N        Quality threshold for cut-tail [default: 20]
 
@@ -765,6 +804,7 @@ Description:
   Supports both single-end and paired-end reads.
 
   By default, enables 3' tail trimming and quality filtering.
+  Cut-front composes with the default tail trim; use --no-cut-tail for front-only trimming.
   For paired-end mode, both reads must pass all filters to be retained.
 
 Examples:
@@ -778,10 +818,10 @@ Examples:
   seqfu trim -1 R1.fq -2 R2.fq -o out --cut-right --avg-qual 25 -l 50
 
   # Minimal processing (disable defaults)
-  seqfu trim input.fq -o output.fq -Q --trim-front 5 --trim-tail 5
+  seqfu trim input.fq -o output.fq -Q --no-cut-tail --trim-front 5 --trim-tail 5
 """
 
-  let parsedArgs = docopt(doc, argv=args, version="SeqFu " & version())
+  let parsedArgs = docopt(doc, argv=args, version=version())
 
   # Determine mode and input files
   var inputR1, inputR2: string
@@ -810,75 +850,62 @@ Examples:
     # Read from stdin
     inputR1 = "-"
 
-  # Output files
-  var outputR1, outputR2: File
+  # Output paths
   let outputBase = $parsedArgs["--output"]
   let r1Suffix = $parsedArgs["--r1-suffix"]
   let r2Suffix = $parsedArgs["--r2-suffix"]
   let compress = parsedArgs["--compress"]
 
-  if isPaired:
-    if outputBase == "nil" or outputBase == "-":
-      stderr.writeLine("ERROR: Output basename required for paired-end mode (-o)")
-      return 1
-
-    let out1Name = outputBase & r1Suffix
-    let out2Name = outputBase & r2Suffix
-
-    try:
-      outputR1 = open(out1Name, fmWrite)
-      outputR2 = open(out2Name, fmWrite)
-    except:
-      stderr.writeLine("ERROR: Cannot open output files")
-      return 1
-  else:
-    if outputBase == "nil" or outputBase == "-":
-      outputR1 = stdout
-    else:
-      try:
-        outputR1 = open(outputBase, fmWrite)
-      except:
-        stderr.writeLine("ERROR: Cannot open output file: ", outputBase)
-        return 1
-
   # Parse trimming options
   var trimOpts = TrimOptions()
-  trimOpts.trimFrontBases = getInt($parsedArgs["--trim-front"], 0)
-  trimOpts.trimTailBases = getInt($parsedArgs["--trim-tail"], 0)
-  trimOpts.qualOffset = getInt($parsedArgs["--offset"], 33)
-
-  # Sliding window options
-  trimOpts.cutFront = parsedArgs["--cut-front"]
-  trimOpts.cutFrontWindow = getInt($parsedArgs["--cut-front-window"], 4)
-  trimOpts.cutFrontQual = getInt($parsedArgs["--cut-front-qual"], 20)
-
-  trimOpts.cutRight = parsedArgs["--cut-right"]
-  trimOpts.cutRightWindow = getInt($parsedArgs["--cut-right-window"], 4)
-  trimOpts.cutRightQual = getInt($parsedArgs["--cut-right-qual"], 20)
-
-  # Default: cut-tail enabled
-  trimOpts.cutTail = parsedArgs["--cut-tail"] or (not parsedArgs["--cut-right"] and not parsedArgs["--cut-front"])
-  trimOpts.cutTailWindow = getInt($parsedArgs["--cut-tail-window"], 4)
-  trimOpts.cutTailQual = getInt($parsedArgs["--cut-tail-qual"], 20)
-
-  # Parse filter options
   var filterOpts = FilterOptions()
-  filterOpts.qualityFilter = not parsedArgs["--disable-quality"]
-  filterOpts.qualifiedQual = getInt($parsedArgs["--qualified-qual"], 15)
-  filterOpts.unqualifiedPercent = getFloat($parsedArgs["--unqualified-percent"], 40.0)
+  var threads, batchSize: int
+  let noCutFront = parsedArgs["--no-cut-front"]
+  let noCutTail = parsedArgs["--no-cut-tail"]
 
-  let avgQual = getInt($parsedArgs["--avg-qual"], 0)
-  filterOpts.avgQualFilter = avgQual > 0
-  filterOpts.avgQualThreshold = avgQual
+  if parsedArgs["--cut-front"] and noCutFront:
+    stderr.writeLine("ERROR: --cut-front and --no-cut-front cannot be used together.")
+    return 1
+  if parsedArgs["--cut-tail"] and noCutTail:
+    stderr.writeLine("ERROR: --cut-tail and --no-cut-tail cannot be used together.")
+    return 1
 
-  filterOpts.nBaseLimit = getInt($parsedArgs["--n-base-limit"], 5)
+  try:
+    trimOpts.trimFrontBases = getInt($parsedArgs["--trim-front"], "--trim-front", 0)
+    trimOpts.trimTailBases = getInt($parsedArgs["--trim-tail"], "--trim-tail", 0)
+    trimOpts.qualOffset = getInt($parsedArgs["--offset"], "--offset", 33)
 
-  filterOpts.lengthFilter = true
-  filterOpts.minLength = getInt($parsedArgs["--min-length"], 15)
-  filterOpts.maxLength = getInt($parsedArgs["--max-length"], 0)
+    trimOpts.cutFront = parsedArgs["--cut-front"] and not noCutFront
+    trimOpts.cutFrontWindow = getInt($parsedArgs["--cut-front-window"], "--cut-front-window", 4)
+    trimOpts.cutFrontQual = getInt($parsedArgs["--cut-front-qual"], "--cut-front-qual", 20)
 
-  filterOpts.complexityFilter = parsedArgs["--complexity"]
-  filterOpts.complexityThreshold = getFloat($parsedArgs["--complexity-threshold"], 0.3)
+    trimOpts.cutRight = parsedArgs["--cut-right"]
+    trimOpts.cutRightWindow = getInt($parsedArgs["--cut-right-window"], "--cut-right-window", 4)
+    trimOpts.cutRightQual = getInt($parsedArgs["--cut-right-qual"], "--cut-right-qual", 20)
+
+    trimOpts.cutTail = not parsedArgs["--cut-right"] and not noCutTail
+    trimOpts.cutTailWindow = getInt($parsedArgs["--cut-tail-window"], "--cut-tail-window", 4)
+    trimOpts.cutTailQual = getInt($parsedArgs["--cut-tail-qual"], "--cut-tail-qual", 20)
+
+    filterOpts.qualityFilter = not parsedArgs["--disable-quality"]
+    filterOpts.qualifiedQual = getInt($parsedArgs["--qualified-qual"], "--qualified-qual", 15)
+    filterOpts.unqualifiedPercent = getFloat($parsedArgs["--unqualified-percent"], "--unqualified-percent", 40.0)
+
+    let avgQual = getInt($parsedArgs["--avg-qual"], "--avg-qual", 0)
+    filterOpts.avgQualFilter = avgQual > 0
+    filterOpts.avgQualThreshold = avgQual
+    filterOpts.nBaseLimit = getInt($parsedArgs["--n-base-limit"], "--n-base-limit", 5)
+    filterOpts.lengthFilter = true
+    filterOpts.minLength = getInt($parsedArgs["--min-length"], "--min-length", 15)
+    filterOpts.maxLength = getInt($parsedArgs["--max-length"], "--max-length", 0)
+    filterOpts.complexityFilter = parsedArgs["--complexity"]
+    filterOpts.complexityThreshold = getFloat($parsedArgs["--complexity-threshold"], "--complexity-threshold", 0.3)
+
+    threads = getInt($parsedArgs["--threads"], "--threads", 1)
+    batchSize = getInt($parsedArgs["--batch-size"], "--batch-size", 10000)
+  except ValueError as error:
+    stderr.writeLine("ERROR: ", error.msg)
+    return 1
 
   # Apply presets
   if parsedArgs["--preset"]:
@@ -899,9 +926,47 @@ Examples:
         stderr.writeLine("ERROR: Unknown preset: ", preset)
         return 1
 
+  if noCutFront:
+    trimOpts.cutFront = false
+  if noCutTail:
+    trimOpts.cutTail = false
+
+  try:
+    validateNumericOptions(trimOpts, filterOpts, threads, batchSize)
+  except ValueError as error:
+    stderr.writeLine("ERROR: ", error.msg)
+    return 1
+
+  if isPaired and (outputBase == "nil" or outputBase == "-"):
+    stderr.writeLine("ERROR: Output basename required for paired-end mode (-o)")
+    return 1
+
+  var outputR1, outputR2: File
+  if isPaired:
+    try:
+      outputR1 = open(outputBase & r1Suffix, fmWrite)
+      outputR2 = open(outputBase & r2Suffix, fmWrite)
+    except CatchableError as error:
+      if outputR1 != nil:
+        outputR1.close()
+      stderr.writeLine("ERROR: Cannot open output files: ", error.msg)
+      return 1
+  elif outputBase == "nil" or outputBase == "-":
+    outputR1 = stdout
+  else:
+    try:
+      outputR1 = open(outputBase, fmWrite)
+    except CatchableError as error:
+      stderr.writeLine("ERROR: Cannot open output file: ", outputBase, ": ", error.msg)
+      return 1
+
+  defer:
+    if outputR1 != stdout:
+      outputR1.close()
+    if isPaired:
+      outputR2.close()
+
   let verbose = parsedArgs["--verbose"]
-  let threads = getInt($parsedArgs["--threads"], 1)
-  let batchSize = getInt($parsedArgs["--batch-size"], 10000)
 
   # Print header if verbose
   if verbose:
@@ -916,18 +981,17 @@ Examples:
     stderr.writeLine("\nProcessing...")
 
   # Process files (with or without threading)
-  let stats = if threads > 1:
-                processWithThreads(inputR1, inputR2, outputR1, outputR2,
-                                   trimOpts, filterOpts, threads, batchSize, isPaired, verbose)
-              else:
-                processFiles(inputR1, inputR2, outputR1, outputR2,
-                             trimOpts, filterOpts, isPaired, verbose)
-
-  # Close output files
-  if outputBase != "nil" and outputBase != "-":
-    outputR1.close()
-    if isPaired:
-      outputR2.close()
+  var stats: ProcessingStats
+  try:
+    stats = if threads > 1:
+              processWithThreads(inputR1, inputR2, outputR1, outputR2,
+                                 trimOpts, filterOpts, threads, batchSize, isPaired, verbose)
+            else:
+              processFiles(inputR1, inputR2, outputR1, outputR2,
+                           trimOpts, filterOpts, isPaired, verbose)
+  except ValueError as error:
+    stderr.writeLine("ERROR: ", error.msg)
+    return 1
 
   # Print statistics
   printStats(stats, isPaired, verbose)

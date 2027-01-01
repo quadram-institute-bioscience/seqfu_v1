@@ -96,7 +96,13 @@ proc seqfuStreamFlush(s: Stream)
 
 proc openSeqfuGzStream*(filename: string): Stream =
   var handle: fxio.Bufio[fxio.GzFile]
-  discard fxio.open(handle, filename)
+  var openResult: int
+  try:
+    openResult = fxio.open(handle, filename)
+  except CatchableError as e:
+    raise newException(IOError, "Cannot open file '" & filename & "': " & e.msg)
+  if openResult != 0:
+    raise newException(IOError, "Cannot open file '" & filename & "'")
   result = SeqfuGzStream(handle: handle)
   result.readDataImpl = seqfuStreamReadData
   result.readDataStrImpl = seqfuStreamReadDataStr

@@ -29,7 +29,8 @@ proc combine(x, y: string, maxMismatches: int): string =
     return ""
   for i in 0 .. x.high:
     let overlap = min(x.len - i, y.len)
-    if compare(x[i ..< i + overlap], y[0 ..< overlap], maxMismatches):
+    if overlap > maxMismatches and
+        compare(x[i ..< i + overlap], y[0 ..< overlap], maxMismatches):
       result = x[0 ..< i] & y
       if i + overlap < x.len:
         result.add(x[i + overlap .. ^1])

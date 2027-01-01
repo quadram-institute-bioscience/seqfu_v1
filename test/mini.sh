@@ -462,6 +462,16 @@ else
   ERRORS=$((ERRORS+1))
 fi
 
+STREAM_NIMCACHE="${NIMCACHE:-${TMPDIR:-/tmp}/seqfu_test_legacy_stream_nimcache}"
+mkdir -p "$STREAM_NIMCACHE"
+if nim r --hints:off --nimcache:"$STREAM_NIMCACHE" "$DIR/test_legacy_stream.nim"; then
+  echo -e "$OK: readfx compatibility stream"
+  PASS=$((PASS+1))
+else
+  echo -e "$FAIL: readfx compatibility stream"
+  ERRORS=$((ERRORS+1))
+fi
+
 ## Check release
 separator "\n Checking release (GitHub)"
 LOCAL_RELEASE=$(grep version "$DIR/../seqfu.nimble"  | cut -f 2 -d = | sed 's/[" ]//g')
