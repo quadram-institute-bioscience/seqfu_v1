@@ -22,6 +22,12 @@ ifeq ($(GZFAST_VERSION),)
 GZFAST_VERSION := unknown
 endif
 NIMPARAM :=  --mm:orc -d:NimblePkgVersion=$(VERSION) -d:SeqfuReadfxVersion=$(READFX_VERSION) -d:SeqfuGzfastVersion=$(GZFAST_VERSION) -d:release --opt:speed --passC:"-Wno-error=incompatible-pointer-types"
+UNAME_M := $(shell uname -m)
+ifeq ($(UNAME_M),arm64)
+    CPUFLAG = --cpu:arm64
+else
+    CPUFLAG =
+endif
 TARGETS=$(BIN)/seqfu $(BIN)/fu-msa $(BIN)/fu-primers $(BIN)/dadaist2-mergeseqs $(BIN)/fu-shred $(BIN)/fu-homocomp $(BIN)/fu-multirelabel $(BIN)/fu-index $(BIN)/fu-cov $(BIN)/fu-16Sregion  $(BIN)/fu-nanotags  $(BIN)/fu-orf  $(BIN)/fu-sw  $(BIN)/fu-virfilter  $(BIN)/fu-tabcheck $(BIN)/byteshift $(BIN)/SeqCountHelper $(BIN)/fu-secheck
 PYTARGETS=$(BIN)/fu-split $(BIN)/fu-pecheck $(BIN)/fu-readtope
 
@@ -85,7 +91,7 @@ $(BIN)/fu-sw: src/fu_sw.nim
 	nim c --threads:on $(NIMPARAM) --out:$@ $<
 
 $(BIN)/fu-homocomp: src/fu_homocomp.nim
-	nim c --threads:on -d:noThreadPoolAsm $(NIMPARAM) --out:$@ $<
+	nim c --threads:on $(CPUFLAG) $(NIMPARAM) --out:$@ $<
 
 $(BIN)/fu-multirelabel: src/fu_multirelabel.nim
 	nim c $(NIMPARAM) --out:$@ $<
