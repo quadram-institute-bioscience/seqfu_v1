@@ -91,13 +91,31 @@ else
   deinterleave_fail "Deinterleave custom output extensions missing"
 fi
 
+"$SEQFU_BIN" deinterleave --check -o "$DEINTERLEAVE_TMP/checked" "$INTERLEAVED" > /dev/null 2>"$DEINTERLEAVE_TMP/checked.err"
+if [[ $? -eq 0 ]] &&
+   diff -q <(fastq_payload "$DEINTERLEAVE_TMP/expected_R1.fq") <(fastq_payload "$DEINTERLEAVE_TMP/checked_R1.fq") >/dev/null 2>&1 &&
+   diff -q <(fastq_payload "$DEINTERLEAVE_TMP/expected_R2.fq") <(fastq_payload "$DEINTERLEAVE_TMP/checked_R2.fq") >/dev/null 2>&1; then
+  deinterleave_ok "Deinterleave --check accepts real interleaved read names"
+else
+  deinterleave_fail "Deinterleave --check rejected real interleaved input"
+fi
+
 head -n 4 "$DEINTERLEAVE_TMP/interleaved.fq" > "$DEINTERLEAVE_TMP/odd.fq"
 "$SEQFU_BIN" deinterleave --check -o "$DEINTERLEAVE_TMP/odd" "$DEINTERLEAVE_TMP/odd.fq" > "$DEINTERLEAVE_TMP/odd.out" 2>"$DEINTERLEAVE_TMP/odd.err"
 ODD_CODE=$?
-if [[ $ODD_CODE -ne 0 ]] || [[ ! -s "$DEINTERLEAVE_TMP/odd_R2.fq" ]]; then
-  deinterleave_ok "Deinterleave odd-record input does not produce a complete pair"
+if [[ $ODD_CODE -ne 0 && ! -s "$DEINTERLEAVE_TMP/odd_R2.fq" ]] &&
+   grep -q 'Unpaired final read' "$DEINTERLEAVE_TMP/odd.err"; then
+  deinterleave_ok "Deinterleave --check rejects odd-record input with a diagnostic"
 else
-  deinterleave_fail "Deinterleave odd-record input looked complete [exit=$ODD_CODE]"
+  deinterleave_fail "Deinterleave --check accepted odd-record input [exit=$ODD_CODE]"
+fi
+
+"$SEQFU_BIN" deinterleave -o "$DEINTERLEAVE_TMP/odd-default" "$DEINTERLEAVE_TMP/odd.fq" > "$DEINTERLEAVE_TMP/odd-default.out" 2>"$DEINTERLEAVE_TMP/odd-default.err"
+if [[ $? -ne 0 && ! -s "$DEINTERLEAVE_TMP/odd-default_R2.fq" ]] &&
+   grep -q 'Unpaired final read' "$DEINTERLEAVE_TMP/odd-default.err"; then
+  deinterleave_ok "Deinterleave also rejects odd-record input without --check"
+else
+  deinterleave_fail "Deinterleave silently discarded an unpaired read without --check"
 fi
 
 cat > "$DEINTERLEAVE_TMP/name-mismatch.fq" <<'EOF'
@@ -113,12 +131,72 @@ EOF
 
 "$SEQFU_BIN" deinterleave --check -o "$DEINTERLEAVE_TMP/name" "$DEINTERLEAVE_TMP/name-mismatch.fq" > "$DEINTERLEAVE_TMP/name.out" 2>"$DEINTERLEAVE_TMP/name.err"
 NAME_CODE=$?
-if [[ $NAME_CODE -ne 0 ]] && grep -qi 'mismatch\|Sequence error' "$DEINTERLEAVE_TMP/name.out" "$DEINTERLEAVE_TMP/name.err"; then
+if [[ $NAME_CODE -ne 0 && ! -s "$DEINTERLEAVE_TMP/name_R1.fq" && ! -s "$DEINTERLEAVE_TMP/name_R2.fq" ]] &&
+   grep -qi 'mismatch' "$DEINTERLEAVE_TMP/name.err"; then
   deinterleave_ok "Deinterleave --check rejects mismatched adjacent mate names"
 else
-  # Current deinterleave does not enforce name matching even with --check.
-  # Keep this as a visible migration gap without failing the pre-migration suite.
-  deinterleave_ok "Deinterleave --check name mismatch behavior recorded as migration gap [exit=$NAME_CODE]"
+  deinterleave_fail "Deinterleave --check did not reject mismatched mate names [exit=$NAME_CODE]"
+fi
+
+sed 's/@other\/2/@same\/2/' "$DEINTERLEAVE_TMP/name-mismatch.fq" > "$DEINTERLEAVE_TMP/matching.fq"
+"$SEQFU_BIN" deinterleave --check -o "$DEINTERLEAVE_TMP/matching" "$DEINTERLEAVE_TMP/matching.fq" > /dev/null 2>"$DEINTERLEAVE_TMP/matching.err"
+if [[ $? -eq 0 ]] && grep -q '^@same/1' "$DEINTERLEAVE_TMP/matching_R1.fq" &&
+   grep -q '^@same/2' "$DEINTERLEAVE_TMP/matching_R2.fq"; then
+  deinterleave_ok "Deinterleave --check accepts matching /1 and /2 names"
+else
+  deinterleave_fail "Deinterleave --check rejected matching /1 and /2 names"
+fi
+
+sed 's/@same\/1/@same\/2/' "$DEINTERLEAVE_TMP/matching.fq" > "$DEINTERLEAVE_TMP/wrong-mate.fq"
+"$SEQFU_BIN" deinterleave --check -o "$DEINTERLEAVE_TMP/wrong-mate" "$DEINTERLEAVE_TMP/wrong-mate.fq" > /dev/null 2>"$DEINTERLEAVE_TMP/wrong-mate.err"
+if [[ $? -ne 0 ]] && grep -qi 'mismatch' "$DEINTERLEAVE_TMP/wrong-mate.err"; then
+  deinterleave_ok "Deinterleave --check rejects wrong /1 and /2 mate order"
+else
+  deinterleave_fail "Deinterleave --check accepted wrong mate order"
+fi
+
+printf 'keep R1\n' > "$DEINTERLEAVE_TMP/preserve_R1.fq"
+printf 'keep R2\n' > "$DEINTERLEAVE_TMP/preserve_R2.fq"
+"$SEQFU_BIN" deinterleave -o "$DEINTERLEAVE_TMP/preserve" "$DEINTERLEAVE_TMP/nonexistent.fq" > /dev/null 2>"$DEINTERLEAVE_TMP/missing.err"
+if [[ $? -ne 0 && $(cat "$DEINTERLEAVE_TMP/preserve_R1.fq") == 'keep R1' &&
+      $(cat "$DEINTERLEAVE_TMP/preserve_R2.fq") == 'keep R2' ]]; then
+  deinterleave_ok "Deinterleave missing input leaves existing outputs untouched"
+else
+  deinterleave_fail "Deinterleave truncated outputs before validating input"
+fi
+
+"$SEQFU_BIN" deinterleave -o "$DEINTERLEAVE_TMP/no-parent/output" "$DEINTERLEAVE_TMP/matching.fq" > /dev/null 2>"$DEINTERLEAVE_TMP/open.err"
+if [[ $? -ne 0 ]] && grep -q 'Unable to open R1 output' "$DEINTERLEAVE_TMP/open.err" &&
+   ! grep -q 'Traceback' "$DEINTERLEAVE_TMP/open.err"; then
+  deinterleave_ok "Deinterleave reports output-open failure without a stack trace"
+else
+  deinterleave_fail "Deinterleave did not report output-open failure cleanly"
+fi
+
+"$SEQFU_BIN" deinterleave -o "$DEINTERLEAVE_TMP/partial" --rev-ext /missing/file.fq "$DEINTERLEAVE_TMP/matching.fq" > /dev/null 2>"$DEINTERLEAVE_TMP/open-r2.err"
+if [[ $? -ne 0 && -f "$DEINTERLEAVE_TMP/partial_R1.fq" ]] &&
+   grep -q 'Unable to open R2 output' "$DEINTERLEAVE_TMP/open-r2.err" &&
+   ! grep -q 'Traceback' "$DEINTERLEAVE_TMP/open-r2.err"; then
+  deinterleave_ok "Deinterleave reports R2 output-open failure without a stack trace"
+else
+  deinterleave_fail "Deinterleave did not report R2 output-open failure cleanly"
+fi
+
+cp "$DEINTERLEAVE_TMP/matching.fq" "$DEINTERLEAVE_TMP/protect_R1.fq"
+"$SEQFU_BIN" deinterleave -o "$DEINTERLEAVE_TMP/protect" "$DEINTERLEAVE_TMP/protect_R1.fq" > /dev/null 2>"$DEINTERLEAVE_TMP/protect.err"
+if [[ $? -ne 0 ]] && cmp -s "$DEINTERLEAVE_TMP/protect_R1.fq" "$DEINTERLEAVE_TMP/matching.fq"; then
+  deinterleave_ok "Deinterleave refuses to overwrite its input"
+else
+  deinterleave_fail "Deinterleave overwrote its input"
+fi
+
+printf 'keep output\n' > "$DEINTERLEAVE_TMP/collision.fq"
+"$SEQFU_BIN" deinterleave -o "$DEINTERLEAVE_TMP/collision" --for-ext .fq --rev-ext .fq "$DEINTERLEAVE_TMP/matching.fq" > /dev/null 2>"$DEINTERLEAVE_TMP/collision.err"
+if [[ $? -ne 0 && $(cat "$DEINTERLEAVE_TMP/collision.fq") == 'keep output' ]] &&
+   grep -q 'same file' "$DEINTERLEAVE_TMP/collision.err"; then
+  deinterleave_ok "Deinterleave rejects colliding R1/R2 output paths"
+else
+  deinterleave_fail "Deinterleave truncated colliding R1/R2 output paths"
 fi
 
 rm -rf "$DEINTERLEAVE_TMP"
