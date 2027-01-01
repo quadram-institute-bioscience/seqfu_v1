@@ -95,7 +95,6 @@ Output:
     stripName = bool(args["--strip-name"])
     forceFasta = bool(args["--fasta"])
     forceFastq = bool(args["--fastq"])
-    defaultQual = parseInt($args["--fastq-qual"])
 
     let
       GC_DECIMAL_DIGITS = 2
@@ -130,9 +129,11 @@ Output:
       maxEe: float
       debug: bool
       zeropad: int
+      defaultQual: int
     try:
       #stripName = bool(args["--strip-name"])
       reportFileName = $args["--report"]
+      defaultQual = parseInt($args["--fastq-qual"])
       zeropad = parseInt($args["--zero-pad"])
       debug = bool(args["--debug"])
       appendToName = $args["--append"]
@@ -371,9 +372,9 @@ Output:
             if len(splitChar) > 0:
               let basenameParts = lastPathPart(filename).split(splitChar)
               if splitPart >= basenameParts.len:
-                stderr.writeLine("Error: --part ", splitPart + 1, " is out of range for basename '",
-                                 lastPathPart(filename), "' split by '", splitChar, "'.")
-                quit(1)
+                 stderr.writeLine("Error: --part ", splitPart + 1, " is out of range for basename '",
+                                  lastPathPart(filename), "' split by '", splitChar, "'.")
+                 return 1
               baseNamePrefix = basenameParts[splitPart]
             else:
               baseNamePrefix = lastPathPart(filename)  
@@ -457,8 +458,8 @@ Output:
             if args["--fastq"]:
               r.qual = repeat(qualToChar(defaultQual), len(r.seq))
             else:
-              stderr.writeLine("WARNING: found a record without quality (", r.name, "), but you didnt specify --fasta")
-              quit(1)
+               stderr.writeLine("WARNING: found a record without quality (", r.name, "), but you didnt specify --fasta")
+               return 1
 
           # REPORT: original_name\t r.name
           if $args["--report"] != "nil" or bool(args["--anvio"]) == true:
@@ -476,7 +477,7 @@ Output:
         var f = open(reportFileName, fmWrite)
         defer: f.close()
         f.write(renameReport)
-      except Exception:
-        stderr.writeLine("Unable to write MultiQC report to ", $args["--multiqc"],": printing to STDOUT instead.")
-        echo renameReport
+      except Exception as e:
+        stderr.writeLine("ERROR: Unable to write rename report to ", reportFileName, ": ", e.msg)
+        return 1
  
