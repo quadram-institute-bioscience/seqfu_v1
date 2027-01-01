@@ -5,7 +5,9 @@ import os
 import strutils
 import ./seqfu_utils
 
-let version = "1.0"
+const NimblePkgVersion {.strdefine.} = "undef"
+const programVersion = if NimblePkgVersion == "undef": "1.0"
+                        else: NimblePkgVersion
 
 proc seq_to_string(name, comment, sequence, quality, separator: string): string =
   let
@@ -36,7 +38,7 @@ proc main(argv: var seq[string]): int =
     --no-comments              Strip out comments
     --comment-separator CHAR   Separate comment from name with CHAR [default: TAB]
   
-  """, version=version, argv=argv)
+  """, version=programVersion, argv=argv)
 
   
   # Retrieve the arguments from the docopt (we will replace "TAB" with "\t")

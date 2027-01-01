@@ -25,24 +25,15 @@ proc compare(x, y: string, maxMismatches: int): bool =
 
 
 proc combine(x, y: string, maxMismatches: int): string =
-  if maxMismatches == 0:
-    for i in 0 .. x.high:
-      let
-        xSlice =  x[i .. y.high]
-        ySlice =  y[0 .. min(xSlice.high, y.high)]
-      if xSlice == ySlice:
-        return x[0 ..< i] & y
+  if x.len == 0 or y.len == 0:
     return ""
-  else:
-    for i in 0 .. x.high:
-      let
-        xSlice =  x[i .. y.high]
-        ySlice =  y[0 .. min(xSlice.high, y.high)]
-      if compare(xSlice, ySlice, maxMismatches):
-        echo ">", x[0 ..< i] & y
-        echo "<", x
-        return x[0 ..< i] & y
-    return ""
+  for i in 0 .. x.high:
+    let overlap = min(x.len - i, y.len)
+    if compare(x[i ..< i + overlap], y[0 ..< overlap], maxMismatches):
+      result = x[0 ..< i] & y
+      if i + overlap < x.len:
+        result.add(x[i + overlap .. ^1])
+      return
   
 proc main(argv: var seq[string]): int =
   let args = docopt("""
@@ -86,14 +77,14 @@ proc main(argv: var seq[string]): int =
     p.readHeaderRow()
   except Exception as e:
     stderr.writeLine("ERROR: Unable to parse ", input_file, "\n", e.msg)
-    quit(1)
+    return 1
 
 
   # Check header
+  if $args["--id"] notin p.headers:
+    stderr.writeLine("ERROR: ", $args["--id"], " not found in the input header line.")
+    return 1
   if args["--verbose"]:
-    if $args["--id"] notin p.headers:
-      stderr.writeLine("ERROR: ", $args["--id"], " not found in the input header line.")
-      quit(1)
     stderr.writeLine("Header: ", (p.headers).join(","))
   
   for i in 1 .. (p.headers).high:

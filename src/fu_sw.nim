@@ -5,7 +5,7 @@ import os, strutils
 import threadpool
 import ./seqfu_utils
 
-const NimblePkgVersion = "undef"
+const NimblePkgVersion {.strdefine.} = "undef"
 const programVersion = if NimblePkgVersion == "undef": "X.9"
                        else: NimblePkgVersion
 let programName = "fu-sw"
