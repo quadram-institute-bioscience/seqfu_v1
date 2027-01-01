@@ -15,6 +15,14 @@ setControlCHook(seqFuEventHandler)
 
  ]#
 
+proc parseDerepLimit(value, option: string): int =
+  try:
+    result = parseInt(value)
+  except ValueError:
+    raise newException(ValueError, option & " must be a non-negative integer: " & value)
+  if result < 0:
+    raise newException(ValueError, option & " must be a non-negative integer: " & value)
+
 proc fastx_derep(argv: var seq[string]): int =
     
     let args = docopt("""
@@ -37,7 +45,16 @@ Options:
   -h, --help                   Show this help
 
   
-  """, version=version(), argv=argv)
+   """, version=version(), argv=argv)
+
+    var minLength, maxLength, minSize: int
+    try:
+      minLength = parseDerepLimit($args["--min-length"], "--min-length")
+      maxLength = parseDerepLimit($args["--max-length"], "--max-length")
+      minSize = parseDerepLimit($args["--min-size"], "--min-size")
+    except ValueError as e:
+      stderr.writeLine("ERROR: ", e.msg)
+      return 1
 
   
 
@@ -103,9 +120,9 @@ Options:
         r.seq = toUpperAscii(r.seq)
 
         # Discard short and long sequences
-        if $args["--min-length"] != "0" and len(r.seq) < parseInt($args["--min-length"]):
+        if minLength != 0 and len(r.seq) < minLength:
           continue
-        if $args["--max-length"] != "0" and len(r.seq) > parseInt($args["--max-length"]):
+        if maxLength != 0 and len(r.seq) > maxLength:
           continue
         
 
@@ -168,10 +185,10 @@ Options:
       else:
         name = $args["--prefix"] & $args["--separator"] & $(n)
 
-      if clusterSize < parseInt($args["--min-size"]):
+      if clusterSize < minSize:
         let  missing = seqFreqs.len - (n - 1)
-        stderr.writeLine("Skipped ", missing, " clusters having less than " , args["--min-size"] ," sequences.")
-        quit(0)
+        stderr.writeLine("Skipped ", missing, " clusters having less than " , minSize ," sequences.")
+        break
       name.add(size_separator & "size=" & $(clusterSize) )
 
       if addLength:
