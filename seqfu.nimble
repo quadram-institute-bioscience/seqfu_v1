@@ -1,5 +1,5 @@
 # Package
-version       = "1.30.3"
+version       = "1.31.0"
 author        = "Andrea Telatin"
 description   = "SeqFu command-line tools"
 license       = "MIT"
